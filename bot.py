@@ -1086,13 +1086,12 @@ async def set_notion_key_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
 
 
-def main():
-    """Lance le bot."""
-    if not TELEGRAM_BOT_TOKEN:
-        logger.error("TELEGRAM_BOT_TOKEN non defini dans .env")
-        return
-
-    application = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
+def build_application(persistence=None):
+    """Construit l'application Telegram (polling ou webhook Vercel)."""
+    builder = Application.builder().token(TELEGRAM_BOT_TOKEN)
+    if persistence is not None:
+        builder = builder.persistence(persistence)
+    application = builder.build()
 
     # Conversation handler pour /add
     conv_handler = ConversationHandler(
@@ -1105,7 +1104,12 @@ def main():
         fallbacks=[CommandHandler("cancel", cancel)],
         per_user=True,
         per_chat=True,
+        name="add_conv",
+        persistent=persistence is not None,
     )
+
+    # La conversation /add doit passer avant le handler generique (sinon il avale les reponses)
+    application.add_handler(conv_handler)
 
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("help", help_command))
@@ -1134,8 +1138,15 @@ def main():
         quick_add
     ))
 
-    application.add_handler(conv_handler)
+    return application
 
+
+def main():
+    """Lance le bot en polling (hebergement classique)."""
+    if not TELEGRAM_BOT_TOKEN:
+        logger.error("TELEGRAM_BOT_TOKEN non defini dans .env")
+        return
+    application = build_application()
     logger.info("Bot demarre...")
     application.run_polling(allowed_updates=Update.ALL_TYPES)
 

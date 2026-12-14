@@ -1,0 +1,21 @@
+{
+  "topic_to_database": {
+    "7": "transactions"
+  },
+  "databases": {
+    "transactions": {
+      "id": "abc",
+      "schema": {
+        "Libell\u00e9": {
+          "type": "title"
+        },
+        "Montant": {
+          "type": "number"
+        }
+      }
+    }
+  },
+  "admins": [
+    1
+  ]
+}

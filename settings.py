@@ -129,19 +129,74 @@ def list_chats() -> dict:
     return settings.get("chats", {})
 
 
+_CACHE = None
+
+
+def _store_cfg():
+    url = os.getenv("BOT_STORE_URL") or os.getenv("FIN_INGEST_URL", "").replace("/fin-ingest", "/bot-store")
+    key = os.getenv("FIN_INGEST_KEY")
+    return (url, key) if url and key else (None, None)
+
+
+def store_get(name: str):
+    """Lit une valeur (texte) dans le stockage distant. None si absente ou stockage non configure."""
+    url, key = _store_cfg()
+    if not url:
+        return None
+    import httpx
+    r = httpx.post(url, json={"op": "get", "key": name}, headers={"x-ingest-key": key}, timeout=15.0)
+    r.raise_for_status()
+    return r.json().get("value")
+
+
+def store_put(name: str, value: str):
+    url, key = _store_cfg()
+    if not url:
+        return
+    import httpx
+    r = httpx.post(url, json={"op": "put", "key": name, "value": value}, headers={"x-ingest-key": key}, timeout=15.0)
+    r.raise_for_status()
+
+
+def reset_cache():
+    """A appeler au debut de chaque requete (Vercel) pour relire les reglages."""
+    global _CACHE
+    _CACHE = None
+
+
 def load_settings():
-    """Charge les settings depuis le fichier JSON."""
+    """Charge les reglages : stockage distant si configure (Vercel), sinon fichier JSON local."""
+    global _CACHE
+    if _CACHE is not None:
+        return _CACHE
+    url, _ = _store_cfg()
+    if url:
+        try:
+            raw = store_get("settings")
+            data = json.loads(raw) if raw else {}
+        except Exception:
+            data = {}
+        for k, v in DEFAULT_SETTINGS.items():
+            data.setdefault(k, json.loads(json.dumps(v)))
+        _CACHE = data
+        return _CACHE
     if os.path.exists(SETTINGS_FILE):
         try:
             with open(SETTINGS_FILE, "r") as f:
                 return json.load(f)
         except (json.JSONDecodeError, IOError):
-            return DEFAULT_SETTINGS.copy()
-    return DEFAULT_SETTINGS.copy()
+            return json.loads(json.dumps(DEFAULT_SETTINGS))
+    return json.loads(json.dumps(DEFAULT_SETTINGS))
 
 
 def save_settings(settings):
-    """Sauvegarde les settings dans le fichier JSON."""
+    """Sauvegarde les reglages (stockage distant si configure, sinon fichier JSON)."""
+    global _CACHE
+    url, _ = _store_cfg()
+    if url:
+        _CACHE = settings
+        store_put("settings", json.dumps(settings))
+        return
     with open(SETTINGS_FILE, "w") as f:
         json.dump(settings, f, indent=2)
 

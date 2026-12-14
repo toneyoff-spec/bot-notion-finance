@@ -162,3 +162,13 @@ ADMIN_USER_ID = 6239052799
 ```
 
 Pour trouver ton ID Telegram, utilise [@userinfobot](https://t.me/userinfobot).
+
+---
+
+## Hebergement sur Vercel (webhook)
+
+Le bot tourne en fonction serverless : `api/webhook.py` recoit les messages Telegram, `api/setup.py` branche le webhook.
+Les reglages (databases, topics, admins) et l'etat des conversations sont stockes cote CRM (fonction `bot-store`).
+
+Variables d'environnement Vercel : `TELEGRAM_BOT_TOKEN`, `NOTION_API_KEY`, `ADMIN_IDS`, `FIN_INGEST_URL`, `FIN_INGEST_KEY`.
+Apres le deploiement, ouvrir une fois `https://<domaine>/api/setup` (branche Telegram sur Vercel ; l'ancienne instance en polling s'arrete de recevoir).
