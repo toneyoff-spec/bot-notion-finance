@@ -32,6 +32,13 @@ def app(environ, start_response):
         except Exception as e:
             return _resp(start_response, 500, {"ok": False, "error": repr(e)})
 
+    if path.rstrip("/") == "/api/info":
+        try:
+            w = botlib.tg("getWebhookInfo", {}).get("result", {})
+            return _resp(start_response, 200, {"allowed_updates": w.get("allowed_updates"), "pending": w.get("pending_update_count"), "last_error": w.get("last_error_message")})
+        except Exception as e:
+            return _resp(start_response, 500, {"ok": False, "error": repr(e)})
+
     if path.rstrip("/") == "/api/webhook" and method == "POST":
         if not botlib.TOKEN:
             return _resp(start_response, 500, {"ok": False, "error": "TELEGRAM_BOT_TOKEN manquant"})
