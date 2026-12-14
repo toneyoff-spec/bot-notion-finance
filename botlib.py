@@ -44,12 +44,14 @@ def tg(method, body):
     return _post(f"https://api.telegram.org/bot{TOKEN}/{method}", body)
 
 
-def reply(msg, text):
+def reply(msg, text, keyboard=None):
     body = {"chat_id": msg["chat"]["id"], "text": text}
     if msg.get("is_topic_message") and msg.get("message_thread_id"):
         body["message_thread_id"] = msg["message_thread_id"]
+    if keyboard:
+        body["reply_markup"] = {"inline_keyboard": keyboard}
     try:
-        tg("sendMessage", body)
+        return tg("sendMessage", body)
     except Exception as e:
         print("[tg] sendMessage:", repr(e))
 
@@ -107,59 +109,56 @@ def parse(text, creators):
     return {"date": date, "type": typ, "amount": amt, "cat": cat, "cid": cid, "label": " ".join(rest) or typ}
 
 
-def handle(update):
-    msg = update.get("message") or update.get("edited_message")
-    if not msg or not msg.get("text"):
-        return
-    uid = (msg.get("from") or {}).get("id")
-    private = msg["chat"].get("type") == "private"
-    text = msg["text"].strip()
-    extra = set()
+def _extra_admins():
     try:
-        extra = {int(x) for x in json.loads((store("get", "admins") or {}).get("value") or "[]")}
+        return {int(x) for x in json.loads((store("get", "admins") or {}).get("value") or "[]")}
     except Exception:
-        pass
-    if uid not in ADMIN_IDS and uid not in extra:
-        if private:
-            reply(msg, f"Accès refusé. Ton identifiant Telegram : {uid}")
+        return set()
+
+
+def _keyboard(creators, mid):
+    btns = [{"text": c["nom"], "callback_data": f"c|{mid}|{c['id']}"} for c in creators]
+    rows = [btns[i:i + 2] for i in range(0, len(btns), 2)]
+    rows.append([{"text": "Sans créatrice", "callback_data": f"c|{mid}|-"}, {"text": "✕ Annuler", "callback_data": f"x|{mid}|-"}])
+    return rows
+
+
+def _confirm_text(p, who):
+    return (f"✓ {p['type']} {eur(p['amount'])} · {p['label']}" + (f" · {p['cat']}" if p["cat"] else "")
+            + f" · {who or 'sans créatrice'} · {p['date']}\n(/annuler pour retirer)")
+
+
+def handle_callback(cb):
+    uid = (cb.get("from") or {}).get("id")
+    if uid not in ADMIN_IDS and uid not in _extra_admins():
         return
-    if text.startswith("/") and "@" in text.split()[0]:
-        text = text.split()[0].split("@")[0] + text[len(text.split()[0]):]
-    cmd = text.split()[0].lower() if text.startswith("/") else ""
-    creators = ingest({"op": "creators"}).get("creators", [])
-    chat = str(msg["chat"]["id"])
-
-    if cmd in ("/start", "/aide", "/help"):
-        def ini(n): return "".join(w[0] for w in n.split()).lower()
-        return reply(msg, HELP.format(crea=", ".join(f"{c['nom']} ({ini(c['nom'])})" for c in creators)))
-    if cmd == "/addadmin":
-        ids = re.findall(r"\d+", text)
-        if not ids:
-            return reply(msg, "Usage : /addadmin <identifiant Telegram>")
-        store("put", "admins", json.dumps(sorted(extra | {int(ids[0])})))
-        return reply(msg, f"✓ {ids[0]} peut maintenant saisir des transactions.")
-    if cmd == "/annuler":
-        last = (store("get", "last_" + chat) or {}).get("value")
-        if not last:
-            return reply(msg, "Rien à annuler.")
-        ingest({"op": "delete", "path": last})
-        store("put", "last_" + chat, "")
-        return reply(msg, "↩︎ Dernière transaction annulée.")
-    if cmd == "/bilan":
-        b = ingest({"op": "bilan"})
-        return reply(msg, f"Bilan {b['month']}\nRentrées {eur(b['rentrees'])}\nDépenses {eur(b['depenses'])}\nNet {eur(b['rentrees'] - b['depenses'])}")
-    if cmd:
-        return reply(msg, "Commande inconnue. /aide")
-
-    p = parse(text, creators)
-    if not p["amount"]:
-        return reply(msg, "Je n’ai pas trouvé de montant. Ex. « Hiffa 114 jm ».")
+    msg = cb.get("message") or {}
+    chat = str(msg.get("chat", {}).get("id"))
+    try:
+        kind, mid, cid = (cb.get("data") or "").split("|", 2)
+    except ValueError:
+        return
+    key = f"pend_{chat}_{mid}"
+    raw = (store("get", key) or {}).get("value")
+    edit = {"chat_id": msg["chat"]["id"], "message_id": msg["message_id"]}
+    if not raw:
+        tg("answerCallbackQuery", {"callback_query_id": cb["id"], "text": "Déjà traité."})
+        return
+    store("put", key, "")
+    p = json.loads(raw)
+    if kind == "x":
+        tg("editMessageText", {**edit, "text": "✕ Annulé, rien n’a été enregistré."})
+        tg("answerCallbackQuery", {"callback_query_id": cb["id"]})
+        return
+    if not p["cid"]:
+        mid = msg["message_id"]
+        p["uid"] = update.get("update_id")
+        store("put", f"pend_{chat}_{mid}", json.dumps(p))
+        return reply(msg, f"{p['type']} {eur(p['amount'])} · {p['label']} · {p['date']}\nPour quelle créatrice ?", _keyboard(creators, mid))
     r = ingest({"libelle": p["label"], "type": p["type"], "montant": p["amount"], "categorie": p["cat"],
                 "createtrice_id": p["cid"], "date": p["date"], "nid": f"tg{update.get('update_id')}", "src": "telegram"})
     if not r.get("ok"):
         return reply(msg, "Erreur d’enregistrement.")
     if not r.get("dup"):
         store("put", "last_" + chat, r["path"])
-    who = r.get("crea") or "sans créatrice"
-    reply(msg, f"✓ {p['type']} {eur(p['amount'])} · {p['label']}" + (f" · {p['cat']}" if p["cat"] else "")
-          + f" · {who} · {p['date']}\n(/annuler pour retirer)")
+    reply(msg, _confirm_text(p, r.get("crea")))

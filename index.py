@@ -20,7 +20,7 @@ def app(environ, start_response):
             return _resp(start_response, 500, {"ok": False, "error": "TELEGRAM_BOT_TOKEN manquant"})
         try:
             body = botlib.tg("setWebhook", {"url": f"https://{host}/api/webhook", "secret_token": botlib.webhook_secret(),
-                                             "allowed_updates": ["message", "edited_message"]})
+                                             "allowed_updates": ["message", "edited_message", "callback_query"]})
             return _resp(start_response, 200, body)
         except Exception as e:
             return _resp(start_response, 500, {"ok": False, "error": repr(e)})
