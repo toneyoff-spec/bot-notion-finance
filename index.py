@@ -21,6 +21,11 @@ def app(environ, start_response):
         try:
             body = botlib.tg("setWebhook", {"url": f"https://{host}/api/webhook", "secret_token": botlib.webhook_secret(),
                                              "allowed_updates": ["message", "edited_message", "callback_query"]})
+            botlib.tg("setMyCommands", {"commands": [
+                {"command": "creatrice", "description": "Changer de créatrice"},
+                {"command": "bilan", "description": "Bilan du mois"},
+                {"command": "annuler", "description": "Annuler la dernière"},
+                {"command": "aide", "description": "Aide"}]})
             return _resp(start_response, 200, body)
         except Exception as e:
             return _resp(start_response, 500, {"ok": False, "error": repr(e)})

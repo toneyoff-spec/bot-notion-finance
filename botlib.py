@@ -16,8 +16,9 @@ STORE_URL = INGEST_URL.replace("/fin-ingest", "/bot-store")
 CATS = {"software": "Software", "soft": "Software", "chatter": "Chatter", "chatting": "Chatter",
         "va": "VA", "ads": "ADS", "ad": "ADS"}
 
-HELP = ("Envoie : libellé + montant + créatrice (+ catégorie).\n"
-        "Ex. « Hiffa 114 jm » · « ads 250 ADS am » · « +2456 rentrée lm » · « hier Lea 80 am ».\n"
+HELP = ("1) /creatrice : choisis la créatrice (ou Agence), elle reste active.\n"
+        "2) Écris ensuite la dépense : « -100 chatting » · « -65 Hari » · « +1000 OF » · « hier Lea 80 ».\n"
+        "Pour une autre créatrice juste une fois, ajoute ses initiales : « Hiffa 114 jm ».\n"
         "/annuler retire la dernière · /bilan résume le mois.\nCréatrices : {crea}")
 
 
@@ -44,8 +45,10 @@ def tg(method, body):
     return _post(f"https://api.telegram.org/bot{TOKEN}/{method}", body)
 
 
-def reply(msg, text, keyboard=None):
+def reply(msg, text, keyboard=None, quote=False):
     body = {"chat_id": msg["chat"]["id"], "text": text}
+    if quote:
+        body["reply_to_message_id"] = msg["message_id"]
     if msg.get("is_topic_message") and msg.get("message_thread_id"):
         body["message_thread_id"] = msg["message_thread_id"]
     if keyboard:
@@ -124,8 +127,18 @@ def _keyboard(creators, mid):
 
 
 def _confirm_text(p, who):
-    return (f"✓ {p['type']} {eur(p['amount'])} · {p['label']}" + (f" · {p['cat']}" if p["cat"] else "")
-            + f" · {who or 'sans créatrice'} · {p['date']}\n(/annuler pour retirer)")
+    sign = "+" if p["type"] == "Rentrée" else "-"
+    return f"💸 {sign}{eur(p['amount'])} {p['label']} enregistré\n👤 {who or 'sans créatrice'}"
+
+
+def _sel_keyboard(creators):
+    btns = [{"text": c["nom"], "callback_data": f"s|0|{c['id']}"} for c in creators]
+    return [btns[i:i + 2] for i in range(0, len(btns), 2)]
+
+
+def _selected(chat, creators):
+    cid = (store("get", "sel_" + chat) or {}).get("value")
+    return next((c for c in creators if c["id"] == cid), None) if cid else None
 
 
 def handle_callback(cb):
@@ -137,6 +150,17 @@ def handle_callback(cb):
     try:
         kind, mid, cid = (cb.get("data") or "").split("|", 2)
     except ValueError:
+        return
+    if kind == "s":
+        creators = ingest({"op": "creators"}).get("creators", [])
+        c = next((x for x in creators if x["id"] == cid), None)
+        if not c:
+            tg("answerCallbackQuery", {"callback_query_id": cb["id"], "text": "Créatrice introuvable."})
+            return
+        store("put", "sel_" + chat, cid)
+        tg("editMessageText", {"chat_id": msg["chat"]["id"], "message_id": msg["message_id"],
+                               "text": f"👤 {c['nom']} sélectionnée\nÉcris : -100 chatting · +1000 OF"})
+        tg("answerCallbackQuery", {"callback_query_id": cb["id"], "text": f"{c['nom']} sélectionnée"})
         return
     key = f"pend_{chat}_{mid}"
     raw = (store("get", key) or {}).get("value")
@@ -201,13 +225,18 @@ def handle(update):
         b = ingest({"op": "bilan"})
         return reply(msg, f"Bilan {b['month']}\nRentrées {eur(b['rentrees'])}\nDépenses {eur(b['depenses'])}\nNet {eur(b['rentrees'] - b['depenses'])}")
     if cmd in ("/creatrice", "/creatrices"):
-        return reply(msg, "Écris ta transaction (ex. « Hiffa 114 »), puis choisis la créatrice avec les boutons. Ou ajoute ses initiales : « Hiffa 114 jm ».")
+        cur = _selected(chat, creators)
+        return reply(msg, "👤 Choisis la créatrice" + (f" (actuelle : {cur['nom']})" if cur else "") + " :", _sel_keyboard(creators))
     if cmd:
         return reply(msg, "Commande inconnue. /aide")
 
     p = parse(text, creators)
     if not p["amount"]:
         return reply(msg, "Je n’ai pas trouvé de montant. Ex. « Hiffa 114 jm ».")
+    if not p["cid"]:
+        cur = _selected(chat, creators)
+        if cur:
+            p["cid"] = cur["id"]
     if not p["cid"]:
         mid = msg["message_id"]
         p["uid"] = update.get("update_id")
@@ -219,4 +248,4 @@ def handle(update):
         return reply(msg, "Erreur d’enregistrement.")
     if not r.get("dup"):
         store("put", "last_" + chat, r["path"])
-    reply(msg, _confirm_text(p, r.get("crea")))
+    reply(msg, _confirm_text(p, r.get("crea")), quote=True)
