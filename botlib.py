@@ -114,7 +114,12 @@ def handle(update):
     uid = (msg.get("from") or {}).get("id")
     private = msg["chat"].get("type") == "private"
     text = msg["text"].strip()
-    if uid not in ADMIN_IDS:
+    extra = set()
+    try:
+        extra = {int(x) for x in json.loads((store("get", "admins") or {}).get("value") or "[]")}
+    except Exception:
+        pass
+    if uid not in ADMIN_IDS and uid not in extra:
         if private:
             reply(msg, f"Accès refusé. Ton identifiant Telegram : {uid}")
         return
@@ -127,6 +132,12 @@ def handle(update):
     if cmd in ("/start", "/aide", "/help"):
         def ini(n): return "".join(w[0] for w in n.split()).lower()
         return reply(msg, HELP.format(crea=", ".join(f"{c['nom']} ({ini(c['nom'])})" for c in creators)))
+    if cmd == "/addadmin":
+        ids = re.findall(r"\d+", text)
+        if not ids:
+            return reply(msg, "Usage : /addadmin <identifiant Telegram>")
+        store("put", "admins", json.dumps(sorted(extra | {int(ids[0])})))
+        return reply(msg, f"✓ {ids[0]} peut maintenant saisir des transactions.")
     if cmd == "/annuler":
         last = (store("get", "last_" + chat) or {}).get("value")
         if not last:
