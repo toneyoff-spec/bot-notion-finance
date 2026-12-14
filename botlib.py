@@ -150,6 +150,64 @@ def handle_callback(cb):
         tg("editMessageText", {**edit, "text": "✕ Annulé, rien n’a été enregistré."})
         tg("answerCallbackQuery", {"callback_query_id": cb["id"]})
         return
+    r = ingest({"libelle": p["label"], "type": p["type"], "montant": p["amount"], "categorie": p["cat"],
+                "createtrice_id": "" if cid == "-" else cid, "date": p["date"], "nid": f"tg{p['uid']}", "src": "telegram"})
+    if not r.get("ok"):
+        tg("answerCallbackQuery", {"callback_query_id": cb["id"], "text": "Erreur d’enregistrement."})
+        return
+    if not r.get("dup"):
+        store("put", "last_" + chat, r["path"])
+    tg("editMessageText", {**edit, "text": _confirm_text(p, r.get("crea"))})
+    tg("answerCallbackQuery", {"callback_query_id": cb["id"], "text": "Enregistré"})
+
+
+def handle(update):
+    if update.get("callback_query"):
+        return handle_callback(update["callback_query"])
+    msg = update.get("message") or update.get("edited_message")
+    if not msg or not msg.get("text"):
+        return
+    uid = (msg.get("from") or {}).get("id")
+    private = msg["chat"].get("type") == "private"
+    text = msg["text"].strip()
+    extra = _extra_admins()
+    if uid not in ADMIN_IDS and uid not in extra:
+        if private:
+            reply(msg, f"Accès refusé. Ton identifiant Telegram : {uid}")
+        return
+    if text.startswith("/") and "@" in text.split()[0]:
+        text = text.split()[0].split("@")[0] + text[len(text.split()[0]):]
+    cmd = text.split()[0].lower() if text.startswith("/") else ""
+    creators = ingest({"op": "creators"}).get("creators", [])
+    chat = str(msg["chat"]["id"])
+
+    if cmd in ("/start", "/aide", "/help"):
+        def ini(n): return "".join(w[0] for w in n.split()).lower()
+        return reply(msg, HELP.format(crea=", ".join(f"{c['nom']} ({ini(c['nom'])})" for c in creators)))
+    if cmd == "/addadmin":
+        ids = re.findall(r"\d+", text)
+        if not ids:
+            return reply(msg, "Usage : /addadmin <identifiant Telegram>")
+        store("put", "admins", json.dumps(sorted(extra | {int(ids[0])})))
+        return reply(msg, f"✓ {ids[0]} peut maintenant saisir des transactions.")
+    if cmd == "/annuler":
+        last = (store("get", "last_" + chat) or {}).get("value")
+        if not last:
+            return reply(msg, "Rien à annuler.")
+        ingest({"op": "delete", "path": last})
+        store("put", "last_" + chat, "")
+        return reply(msg, "↩︎ Dernière transaction annulée.")
+    if cmd == "/bilan":
+        b = ingest({"op": "bilan"})
+        return reply(msg, f"Bilan {b['month']}\nRentrées {eur(b['rentrees'])}\nDépenses {eur(b['depenses'])}\nNet {eur(b['rentrees'] - b['depenses'])}")
+    if cmd in ("/creatrice", "/creatrices"):
+        return reply(msg, "Écris ta transaction (ex. « Hiffa 114 »), puis choisis la créatrice avec les boutons. Ou ajoute ses initiales : « Hiffa 114 jm ».")
+    if cmd:
+        return reply(msg, "Commande inconnue. /aide")
+
+    p = parse(text, creators)
+    if not p["amount"]:
+        return reply(msg, "Je n’ai pas trouvé de montant. Ex. « Hiffa 114 jm ».")
     if not p["cid"]:
         mid = msg["message_id"]
         p["uid"] = update.get("update_id")
