@@ -1,0 +1,154 @@
+"""Bot Telegram -> Sirenmy Finance (Compta > Flux). Sans dependance : uniquement la bibliotheque standard."""
+import hashlib
+import json
+import os
+import re
+import unicodedata
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+INGEST_URL = os.getenv("FIN_INGEST_URL", "")
+INGEST_KEY = os.getenv("FIN_INGEST_KEY", "")
+ADMIN_IDS = {int(x) for x in re.findall(r"\d+", os.getenv("ADMIN_IDS", ""))}
+STORE_URL = INGEST_URL.replace("/fin-ingest", "/bot-store")
+
+CATS = {"software": "Software", "soft": "Software", "chatter": "Chatter", "chatting": "Chatter",
+        "va": "VA", "ads": "ADS", "ad": "ADS"}
+
+HELP = ("Envoie : libellé + montant + créatrice (+ catégorie).\n"
+        "Ex. « Hiffa 114 jm » · « ads 250 ADS am » · « +2456 rentrée lm » · « hier Lea 80 am ».\n"
+        "/annuler retire la dernière · /bilan résume le mois.\nCréatrices : {crea}")
+
+
+def webhook_secret() -> str:
+    return hashlib.sha256(("wh:" + TOKEN).encode()).hexdigest()[:40]
+
+
+def _post(url, body, headers=None, timeout=15):
+    req = urllib.request.Request(url, data=json.dumps(body).encode(),
+                                 headers={"content-type": "application/json", **(headers or {})})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read() or b"{}")
+
+
+def ingest(body):
+    return _post(INGEST_URL, body, {"x-ingest-key": INGEST_KEY})
+
+
+def store(op, key, value=None):
+    return _post(STORE_URL, {"op": op, "key": key, "value": value}, {"x-ingest-key": INGEST_KEY})
+
+
+def tg(method, body):
+    return _post(f"https://api.telegram.org/bot{TOKEN}/{method}", body)
+
+
+def reply(msg, text):
+    body = {"chat_id": msg["chat"]["id"], "text": text}
+    if msg.get("is_topic_message") and msg.get("message_thread_id"):
+        body["message_thread_id"] = msg["message_thread_id"]
+    try:
+        tg("sendMessage", body)
+    except Exception as e:
+        print("[tg] sendMessage:", repr(e))
+
+
+def norm(s):
+    return "".join(c for c in unicodedata.normalize("NFD", str(s).lower()) if unicodedata.category(c) != "Mn").strip()
+
+
+def paris_day(offset=0):
+    # Heure de Paris sans base de fuseaux : UTC+1 (hiver) / UTC+2 (ete, dernier dimanche de mars -> octobre)
+    now = datetime.now(timezone.utc)
+    y = now.year
+    def last_sun(m):
+        d = datetime(y, m, 31 if m in (3, 10) else 30, 1, tzinfo=timezone.utc)
+        return d - timedelta(days=(d.weekday() + 1) % 7)
+    off = 2 if last_sun(3) <= now < last_sun(10) else 1
+    return (now + timedelta(hours=off, days=offset)).strftime("%Y-%m-%d")
+
+
+def eur(n):
+    return f"{n:,.2f}".rstrip("0").rstrip(".").replace(",", " ").replace(".", ",") + " €"
+
+
+def parse(text, creators):
+    date, typ, amt, cat, cid = paris_day(), "Dépense", None, "", ""
+    rest = []
+    for t in text.split():
+        n = norm(t)
+        if n == "hier":
+            date = paris_day(-1); continue
+        if n == "avant-hier":
+            date = paris_day(-2); continue
+        if amt is None and re.fullmatch(r"[+-]?\d+([.,]\d+)?€?", t):
+            amt = abs(float(t.replace(",", ".").replace("€", "")))
+            if t.startswith("+"):
+                typ = "Rentrée"
+            continue
+        if re.fullmatch(r"(rentree|entree|vente|revenu)s?", n):
+            typ = "Rentrée"; continue
+        if re.fullmatch(r"depenses?", n):
+            typ = "Dépense"; continue
+        if n in CATS and not cat:
+            cat = CATS[n]; continue
+        if not cid:
+            hit = None
+            for c in creators:
+                nn = norm(c["nom"]); ini = "".join(w[0] for w in nn.split())
+                if n == nn or n == ini or nn.split()[0] == n or (len(n) > 2 and nn.startswith(n)):
+                    hit = c; break
+            if not hit and n == "ag":
+                hit = next((c for c in creators if c.get("ag")), None)
+            if hit:
+                cid = hit["id"]; continue
+        rest.append(t)
+    return {"date": date, "type": typ, "amount": amt, "cat": cat, "cid": cid, "label": " ".join(rest) or typ}
+
+
+def handle(update):
+    msg = update.get("message") or update.get("edited_message")
+    if not msg or not msg.get("text"):
+        return
+    uid = (msg.get("from") or {}).get("id")
+    private = msg["chat"].get("type") == "private"
+    text = msg["text"].strip()
+    if uid not in ADMIN_IDS:
+        if private:
+            reply(msg, f"Accès refusé. Ton identifiant Telegram : {uid}")
+        return
+    if text.startswith("/") and "@" in text.split()[0]:
+        text = text.split()[0].split("@")[0] + text[len(text.split()[0]):]
+    cmd = text.split()[0].lower() if text.startswith("/") else ""
+    creators = ingest({"op": "creators"}).get("creators", [])
+    chat = str(msg["chat"]["id"])
+
+    if cmd in ("/start", "/aide", "/help"):
+        def ini(n): return "".join(w[0] for w in n.split()).lower()
+        return reply(msg, HELP.format(crea=", ".join(f"{c['nom']} ({ini(c['nom'])})" for c in creators)))
+    if cmd == "/annuler":
+        last = (store("get", "last_" + chat) or {}).get("value")
+        if not last:
+            return reply(msg, "Rien à annuler.")
+        ingest({"op": "delete", "path": last})
+        store("put", "last_" + chat, "")
+        return reply(msg, "↩︎ Dernière transaction annulée.")
+    if cmd == "/bilan":
+        b = ingest({"op": "bilan"})
+        return reply(msg, f"Bilan {b['month']}\nRentrées {eur(b['rentrees'])}\nDépenses {eur(b['depenses'])}\nNet {eur(b['rentrees'] - b['depenses'])}")
+    if cmd:
+        return reply(msg, "Commande inconnue. /aide")
+
+    p = parse(text, creators)
+    if not p["amount"]:
+        return reply(msg, "Je n’ai pas trouvé de montant. Ex. « Hiffa 114 jm ».")
+    r = ingest({"libelle": p["label"], "type": p["type"], "montant": p["amount"], "categorie": p["cat"],
+                "createtrice_id": p["cid"], "date": p["date"], "nid": f"tg{update.get('update_id')}", "src": "telegram"})
+    if not r.get("ok"):
+        return reply(msg, "Erreur d’enregistrement.")
+    if not r.get("dup"):
+        store("put", "last_" + chat, r["path"])
+    who = r.get("crea") or "sans créatrice"
+    reply(msg, f"✓ {p['type']} {eur(p['amount'])} · {p['label']}" + (f" · {p['cat']}" if p["cat"] else "")
+          + f" · {who} · {p['date']}\n(/annuler pour retirer)")
