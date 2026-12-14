@@ -1,6 +1,7 @@
 import logging
 import httpx
 from settings import get_database_id, get_database_schema_from_settings, get_notion_api_key
+from crm_sync import push_to_crm
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +182,11 @@ async def add_to_database(db_key: str, data: dict, chat_id: int = None) -> bool:
             return False
 
         logger.info(f"[Notion] Page created successfully")
+        # Copie dans le CRM Sirenmy (Finance > Compta). Sans effet si non configure.
+        try:
+            await push_to_crm(data, response.json().get("id", ""))
+        except Exception as e:
+            logger.error(f"[CRM] {e}")
         return True
 
 
