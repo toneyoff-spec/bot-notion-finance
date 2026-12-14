@@ -25,6 +25,13 @@ def app(environ, start_response):
         except Exception as e:
             return _resp(start_response, 500, {"ok": False, "error": repr(e)})
 
+    if path.rstrip("/") == "/api/me":
+        try:
+            me = botlib.tg("getMe", {}).get("result", {})
+            return _resp(start_response, 200, {"username": me.get("username"), "name": me.get("first_name")})
+        except Exception as e:
+            return _resp(start_response, 500, {"ok": False, "error": repr(e)})
+
     if path.rstrip("/") == "/api/webhook" and method == "POST":
         if not botlib.TOKEN:
             return _resp(start_response, 500, {"ok": False, "error": "TELEGRAM_BOT_TOKEN manquant"})
