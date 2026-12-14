@@ -126,9 +126,9 @@ def _keyboard(creators, mid):
     return rows
 
 
-def _confirm_text(p, who):
+def _confirm_text(p, who, cat=""):
     sign = "+" if p["type"] == "Rentrée" else "-"
-    return f"💸 {sign}{eur(p['amount'])} {p['label']} enregistré\n👤 {who or 'sans créatrice'}"
+    return f"💸 {sign}{eur(p['amount'])} {p['label']} enregistré\n👤 {who or 'sans créatrice'}" + (f"\n🏷️ {cat}" if cat else "")
 
 
 def _sel_keyboard(creators):
@@ -181,7 +181,7 @@ def handle_callback(cb):
         return
     if not r.get("dup"):
         store("put", "last_" + chat, r["path"])
-    tg("editMessageText", {**edit, "text": _confirm_text(p, r.get("crea"))})
+    tg("editMessageText", {**edit, "text": _confirm_text(p, r.get("crea"), r.get("categorie"))})
     tg("answerCallbackQuery", {"callback_query_id": cb["id"], "text": "Enregistré"})
 
 
@@ -248,4 +248,4 @@ def handle(update):
         return reply(msg, "Erreur d’enregistrement.")
     if not r.get("dup"):
         store("put", "last_" + chat, r["path"])
-    reply(msg, _confirm_text(p, r.get("crea")), quote=True)
+    reply(msg, _confirm_text(p, r.get("crea"), r.get("categorie")), quote=True)
