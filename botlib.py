@@ -18,6 +18,7 @@ CATS = {"software": "Software", "soft": "Software", "chatter": "Chatter", "chatt
 
 HELP = ("1) /creatrice : choisis la créatrice (ou Agence), elle reste active.\n"
         "2) Écris ensuite la dépense : « -100 chatting » · « -65 Hari » · « +1000 OF » · « hier Lea 80 ».\n"
+        "Les dépenses sont en $ ; ajoute € pour une dépense en euros : « -65€ Hari ».\n"
         "Pour une autre créatrice juste une fois, ajoute ses initiales : « Hiffa 114 jm ».\n"
         "/annuler retire la dernière · /bilan résume le mois.\nCréatrices : {crea}")
 
@@ -74,12 +75,12 @@ def paris_day(offset=0):
     return (now + timedelta(hours=off, days=offset)).strftime("%Y-%m-%d")
 
 
-def eur(n):
-    return f"{n:,.2f}".rstrip("0").rstrip(".").replace(",", " ").replace(".", ",") + " €"
+def eur(n, cur="€"):
+    return f"{n:,.2f}".rstrip("0").rstrip(".").replace(",", " ").replace(".", ",") + " " + cur
 
 
 def parse(text, creators):
-    date, typ, amt, cat, cid = paris_day(), "Dépense", None, "", ""
+    date, typ, amt, cat, cid, dev = paris_day(), "Dépense", None, "", "", "$"
     rest = []
     for t in text.split():
         n = norm(t)
@@ -87,8 +88,17 @@ def parse(text, creators):
             date = paris_day(-1); continue
         if n == "avant-hier":
             date = paris_day(-2); continue
-        if amt is None and re.fullmatch(r"[+-]?\d+([.,]\d+)?€?", t):
-            amt = abs(float(t.replace(",", ".").replace("€", "")))
+        if re.fullmatch(r"(€|eur|euros?)", n):
+            dev = "€"; continue
+        if re.fullmatch(r"(\$|usd|dollars?)", n):
+            dev = "$"; continue
+        m = re.fullmatch(r"([+-]?)(€|\$)?(\d+(?:[.,]\d+)?)(€|\$)?", t)
+        if amt is None and m:
+            amt = abs(float(m.group(3).replace(",", ".")))
+            if "€" in (m.group(2), m.group(4)):
+                dev = "€"
+            if "$" in (m.group(2), m.group(4)):
+                dev = "$"
             if t.startswith("+"):
                 typ = "Rentrée"
             continue
@@ -109,7 +119,7 @@ def parse(text, creators):
             if hit:
                 cid = hit["id"]; continue
         rest.append(t)
-    return {"date": date, "type": typ, "amount": amt, "cat": cat, "cid": cid, "label": " ".join(rest) or typ}
+    return {"date": date, "type": typ, "amount": amt, "cat": cat, "cid": cid, "dev": dev, "label": " ".join(rest) or typ}
 
 
 def _extra_admins():
@@ -128,7 +138,8 @@ def _keyboard(creators, mid):
 
 def _confirm_text(p, who, cat=""):
     sign = "+" if p["type"] == "Rentrée" else "-"
-    return f"💸 {sign}{eur(p['amount'])} {p['label']} enregistré\n👤 {who or 'sans créatrice'}" + (f"\n🏷️ {cat}" if cat else "")
+    cur = "€" if p["type"] == "Rentrée" else p.get("dev", "$")
+    return f"💸 {sign}{eur(p['amount'], cur)} {p['label']} enregistré\n👤 {who or 'sans créatrice'}" + (f"\n🏷️ {cat}" if cat else "")
 
 
 def _sel_keyboard(creators):
@@ -174,7 +185,7 @@ def handle_callback(cb):
         tg("editMessageText", {**edit, "text": "✕ Annulé, rien n’a été enregistré."})
         tg("answerCallbackQuery", {"callback_query_id": cb["id"]})
         return
-    r = ingest({"libelle": p["label"], "type": p["type"], "montant": p["amount"], "categorie": p["cat"],
+    r = ingest({"libelle": p["label"], "type": p["type"], "montant": p["amount"], "categorie": p["cat"], "devise": p.get("dev", "$"),
                 "createtrice_id": "" if cid == "-" else cid, "date": p["date"], "nid": f"tg{p['uid']}", "src": "telegram"})
     if not r.get("ok"):
         tg("answerCallbackQuery", {"callback_query_id": cb["id"], "text": "Erreur d’enregistrement."})
@@ -241,8 +252,8 @@ def handle(update):
         mid = msg["message_id"]
         p["uid"] = update.get("update_id")
         store("put", f"pend_{chat}_{mid}", json.dumps(p))
-        return reply(msg, f"{p['type']} {eur(p['amount'])} · {p['label']} · {p['date']}\nPour quelle créatrice ?", _keyboard(creators, mid))
-    r = ingest({"libelle": p["label"], "type": p["type"], "montant": p["amount"], "categorie": p["cat"],
+        return reply(msg, f"{p['type']} {eur(p['amount'], '€' if p['type'] == 'Rentrée' else p['dev'])} · {p['label']} · {p['date']}\nPour quelle créatrice ?", _keyboard(creators, mid))
+    r = ingest({"libelle": p["label"], "type": p["type"], "montant": p["amount"], "categorie": p["cat"], "devise": p.get("dev", "$"),
                 "createtrice_id": p["cid"], "date": p["date"], "nid": f"tg{update.get('update_id')}", "src": "telegram"})
     if not r.get("ok"):
         return reply(msg, "Erreur d’enregistrement.")
